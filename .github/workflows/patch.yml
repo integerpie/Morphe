@@ -3,6 +3,54 @@ name: Morphe Auto Patch
 on:
   workflow_dispatch:
     inputs:
+      app_target:
+        description: "Which app to patch"
+        type: choice
+        default: duolingo
+        options:
+          - duolingo
+          - all_enabled
+          - youtube
+          - youtube-music
+          - reddit
+      patches_repo:
+        description: "Patch source repo (auto uses hxreborn for Duolingo, MorpheApp for others)"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - hxreborn/morphe-patches
+          - hyzor/hyzor-morphe-patches
+          - MorpheApp/morphe-patches
+      split_mode:
+        description: "Split APK bundle mode"
+        type: choice
+        default: all
+        options:
+          - all
+          - smaller_arm64_en
+          - smaller_arm64_all_langs
+      apk_url:
+        description: "Optional direct link to APK or bundle (leave blank to use apks-source release)"
+        type: string
+        required: false
+        default: ""
+      apk_filename:
+        description: "Filename to save if apk_url is provided"
+        type: choice
+        required: false
+        default: duolingo.apkm
+        options:
+          - duolingo.apk
+          - duolingo.apkm
+          - duolingo.xapk
+          - duolingo.apks
+          - youtube.apk
+          - youtube.apkm
+          - youtube-music.apk
+          - youtube-music.apkm
+          - reddit.apk
+          - reddit.apkm
       force_rebuild:
         description: "Rebuild even if the patch release tag already exists"
         type: boolean
@@ -41,6 +89,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHECK_ONLY: "true"
+          APP_TARGET_OVERRIDE: ${{ inputs.app_target }}
+          PATCHES_REPO_OVERRIDE: ${{ inputs.patches_repo }}
         run: |
           chmod +x scripts/patch.sh
           ./scripts/patch.sh
@@ -48,7 +98,7 @@ jobs:
           if [ -z "$TAG" ]; then
             TAG="patches-$(jq -r '.patchChannel' config/apps.json)"
           fi
-          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+          if [ "${{ inputs.force_rebuild }}" = "true" ] || [ -n "${{ inputs.apk_url }}" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           elif gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping rebuild."
@@ -57,13 +107,25 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download source APKs and bundles from private release
+      - name: Fetch source APK or split bundle
         if: steps.check.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APK_URL: ${{ inputs.apk_url }}
+          APK_FILENAME: ${{ inputs.apk_filename }}
         run: |
           mkdir -p input
-          gh release download apks-source --dir input --pattern "*.apk" --pattern "*.apkm" --pattern "*.xapk" --pattern "*.apks" --clobber
+          if [ -n "$APK_URL" ]; then
+            TARGET_NAME="${APK_FILENAME:-duolingo.apkm}"
+            echo "Downloading supplied URL -> input/${TARGET_NAME}"
+            curl -fsSL -o "input/${TARGET_NAME}" "$APK_URL"
+          else
+            if ! gh release view apks-source >/dev/null 2>&1; then
+              echo "::error::No source APK found. Either paste a direct link in 'apk_url' when running the workflow, OR go to Releases -> Draft a new release -> Tag 'apks-source' -> attach duolingo.apk (or .apkm/.xapk/.apks) and publish it."
+              exit 1
+            fi
+            gh release download apks-source --dir input --pattern "*.apk" --pattern "*.apkm" --pattern "*.xapk" --pattern "*.apks" --clobber
+          fi
           ls -lh input
 
       - name: Decode signing keystore
@@ -72,7 +134,7 @@ jobs:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
         run: |
           if [ -z "$SIGNING_KEY_BASE64" ]; then
-            echo "Error: SIGNING_KEY_BASE64 secret is missing." >&2
+            echo "::error::Missing SIGNING_KEY_BASE64 secret. Add it in Settings -> Secrets and variables -> Actions."
             exit 1
           fi
           printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
@@ -86,6 +148,9 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SPLIT_MODE_OVERRIDE: ${{ inputs.split_mode }}
+          APP_TARGET_OVERRIDE: ${{ inputs.app_target }}
+          PATCHES_REPO_OVERRIDE: ${{ inputs.patches_repo }}
         run: |
           chmod +x scripts/patch.sh
           ./scripts/patch.sh

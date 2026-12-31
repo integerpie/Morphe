@@ -1,6 +1,6 @@
 {
   "cliRepo": "MorpheApp/morphe-desktop",
-  "patchesRepo": "MorpheApp/morphe-patches",
+  "patchesRepo": "hxreborn/morphe-patches",
   "patchChannel": "stable",
   "splitMerge": {
     "enabled": true,
@@ -12,11 +12,25 @@
   },
   "apps": [
     {
+      "id": "duolingo",
+      "name": "Duolingo",
+      "packageName": "com.duolingo",
+      "outputSlug": "duolingo-morphe",
+      "patchesRepo": "hxreborn/morphe-patches",
+      "enabled": true,
+      "inputFileName": "duolingo.apk",
+      "version": "auto",
+      "optionsFile": null,
+      "enablePatches": [],
+      "disablePatches": []
+    },
+    {
       "id": "youtube",
       "name": "YouTube",
       "packageName": "com.google.android.youtube",
       "outputSlug": "youtube-morphe",
-      "enabled": true,
+      "patchesRepo": "MorpheApp/morphe-patches",
+      "enabled": false,
       "inputFileName": "youtube.apk",
       "version": "auto",
       "optionsFile": null,
@@ -28,7 +42,8 @@
       "name": "YouTube Music",
       "packageName": "com.google.android.apps.youtube.music",
       "outputSlug": "youtube-music-morphe",
-      "enabled": true,
+      "patchesRepo": "MorpheApp/morphe-patches",
+      "enabled": false,
       "inputFileName": "youtube-music.apk",
       "version": "auto",
       "optionsFile": null,
@@ -40,6 +55,7 @@
       "name": "Reddit",
       "packageName": "com.reddit.frontpage",
       "outputSlug": "reddit-morphe",
+      "patchesRepo": "MorpheApp/morphe-patches",
       "enabled": false,
       "inputFileName": "reddit.apk",
       "version": "auto",

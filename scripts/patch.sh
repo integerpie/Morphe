@@ -9,7 +9,7 @@ CONFIG_FILE="${CONFIG_FILE:-config/apps.json}"
 mkdir -p "$WORK_DIR" "$INPUT_DIR" "$OUT_DIR"
 
 CLI_REPO="$(jq -r '.cliRepo' "$CONFIG_FILE")"
-PATCHES_REPO="$(jq -r '.patchesRepo' "$CONFIG_FILE")"
+DEFAULT_PATCHES_REPO="$(jq -r '.patchesRepo' "$CONFIG_FILE")"
 PATCH_CHANNEL="$(jq -r '.patchChannel' "$CONFIG_FILE")"
 
 gh_api() {
@@ -18,6 +18,16 @@ gh_api() {
     curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$url"
   else
     curl -fsSL -H "Accept: application/vnd.github+json" "$url"
+  fi
+}
+
+get_latest_tag() {
+  local repo="$1"
+  local channel="$2"
+  if [ "$channel" = "prerelease" ]; then
+    gh_api "https://api.github.com/repos/${repo}/releases?per_page=10" | jq -r 'map(select(.prerelease == true or .draft == false)) | .[0].tag_name // empty'
+  else
+    gh_api "https://api.github.com/repos/${repo}/releases/latest" | jq -r '.tag_name // empty'
   fi
 }
 
@@ -44,29 +54,44 @@ fetch_release_asset() {
   printf '%s' "$tag"
 }
 
-CLI_JAR="$WORK_DIR/morphe-desktop-all.jar"
-PATCHES_MPP="$WORK_DIR/patches.mpp"
+resolve_patches_repo() {
+  local app_repo="$1"
+  if [ -n "${PATCHES_REPO_OVERRIDE:-}" ] && [ "${PATCHES_REPO_OVERRIDE}" != "auto" ]; then
+    printf '%s' "$PATCHES_REPO_OVERRIDE"
+  elif [ -n "$app_repo" ]; then
+    printf '%s' "$app_repo"
+  else
+    printf '%s' "$DEFAULT_PATCHES_REPO"
+  fi
+}
+
+repo_slug() {
+  printf '%s' "$1" | tr '/.' '--'
+}
+
+if [ -n "${APP_TARGET_OVERRIDE:-}" ] && [ "${APP_TARGET_OVERRIDE}" != "all_enabled" ]; then
+  APP_SELECTOR='.apps[] | select(.id == $target)'
+else
+  APP_SELECTOR='.apps[] | select(.enabled == true)'
+fi
 
 if [ "${CHECK_ONLY:-false}" = "true" ]; then
-  if [ "$PATCH_CHANNEL" = "prerelease" ]; then
-    PATCHES_TAG="$(gh_api "https://api.github.com/repos/${PATCHES_REPO}/releases?per_page=10" | jq -r 'map(select(.prerelease == true or .draft == false)) | .[0].tag_name // empty')"
-  else
-    PATCHES_TAG="$(gh_api "https://api.github.com/repos/${PATCHES_REPO}/releases/latest" | jq -r '.tag_name // empty')"
-  fi
+  FIRST_APP_REPO="$(jq -r --arg target "${APP_TARGET_OVERRIDE:-}" "[$APP_SELECTOR][0].patchesRepo // empty" "$CONFIG_FILE")"
+  CHECK_REPO="$(resolve_patches_repo "$FIRST_APP_REPO")"
+  PATCHES_TAG="$(get_latest_tag "$CHECK_REPO" "$PATCH_CHANNEL")"
   if [ -z "$PATCHES_TAG" ]; then
-    echo "Error: could not resolve latest tag for $PATCHES_REPO" >&2
+    echo "Error: could not resolve latest tag for $CHECK_REPO" >&2
     exit 1
   fi
-  echo "patches_tag=${PATCHES_TAG}" >> "${GITHUB_OUTPUT:-/dev/null}"
-  echo "release_tag=patches-${PATCHES_TAG#v}" >> "${GITHUB_OUTPUT:-/dev/null}"
+  TAG_PREFIX="$(repo_slug "$CHECK_REPO")"
+  echo "patches_tag=${CHECK_REPO}@${PATCHES_TAG}" >> "${GITHUB_OUTPUT:-/dev/null}"
+  echo "release_tag=${TAG_PREFIX}-${PATCHES_TAG#v}" >> "${GITHUB_OUTPUT:-/dev/null}"
   exit 0
 fi
 
+CLI_JAR="$WORK_DIR/morphe-desktop-all.jar"
 CLI_TAG="$(fetch_release_asset "$CLI_REPO" "stable" "morphe-desktop-.*-all\\.jar$" "$CLI_JAR")"
-PATCHES_TAG="$(fetch_release_asset "$PATCHES_REPO" "$PATCH_CHANNEL" "patches-.*\\.mpp$" "$PATCHES_MPP")"
-
 echo "cli_tag=${CLI_TAG}" >> "${GITHUB_OUTPUT:-/dev/null}"
-echo "patches_tag=${PATCHES_TAG}" >> "${GITHUB_OUTPUT:-/dev/null}"
 
 SPLIT_MERGE_ENABLED="$(jq -r '.splitMerge.enabled // false' "$CONFIG_FILE")"
 APKEDITOR_JAR="$WORK_DIR/APKEditor.jar"
@@ -76,6 +101,25 @@ if [ "$SPLIT_MERGE_ENABLED" = "true" ]; then
   SPLIT_ABIS="$(jq -r '(.splitMerge.abis // []) | map(gsub("-"; "_") | ascii_downcase) | join(" ")' "$CONFIG_FILE")"
   SPLIT_DPIS="$(jq -r '(.splitMerge.dpis // []) | map(ascii_downcase) | join(" ")' "$CONFIG_FILE")"
   SPLIT_LANGS="$(jq -r '(.splitMerge.langs // []) | map(gsub("-"; "_") | ascii_downcase) | join(" ")' "$CONFIG_FILE")"
+
+  case "${SPLIT_MODE_OVERRIDE:-}" in
+    all)
+      SPLIT_MODE="all"
+      ;;
+    smaller_arm64_en)
+      SPLIT_MODE="filter"
+      SPLIT_ABIS="arm64_v8a"
+      SPLIT_DPIS=""
+      SPLIT_LANGS="en"
+      ;;
+    smaller_arm64_all_langs)
+      SPLIT_MODE="filter"
+      SPLIT_ABIS="arm64_v8a"
+      SPLIT_DPIS=""
+      SPLIT_LANGS=""
+      ;;
+  esac
+  echo "Split merge mode: ${SPLIT_MODE} (abis=[${SPLIT_ABIS:-all}] dpis=[${SPLIT_DPIS:-all}] langs=[${SPLIT_LANGS:-all}])"
   fetch_release_asset "$APKEDITOR_REPO" "stable" "APKEditor-.*\\.jar$" "$APKEDITOR_JAR" >/dev/null
 fi
 
@@ -167,15 +211,34 @@ merge_split_bundle() {
   java -jar "$APKEDITOR_JAR" m -i "$filtered_dir" -o "$merged_out"
 }
 
-echo "Supported versions from $PATCHES_TAG:"
-java -jar "$CLI_JAR" list-versions -p "$PATCHES_MPP" || true
+LAST_PATCHES_SUMMARY=""
 
-jq -c '.apps[] | select(.enabled == true)' "$CONFIG_FILE" | while IFS= read -r app; do
+while IFS= read -r app; do
   NAME="$(printf '%s' "$app" | jq -r '.name')"
   SLUG="$(printf '%s' "$app" | jq -r '.outputSlug')"
   INPUT_FILE="$(printf '%s' "$app" | jq -r '.inputFileName')"
   VERSION="$(printf '%s' "$app" | jq -r '.version')"
   OPTIONS_FILE="$(printf '%s' "$app" | jq -r '.optionsFile // empty')"
+  APP_REPO="$(printf '%s' "$app" | jq -r '.patchesRepo // empty')"
+
+  ACTIVE_REPO="$(resolve_patches_repo "$APP_REPO")"
+  REPO_KEY="$(repo_slug "$ACTIVE_REPO")"
+  PATCHES_MPP="$WORK_DIR/patches-${REPO_KEY}.mpp"
+  TAG_CACHE="$WORK_DIR/patches-${REPO_KEY}.tag"
+
+  if [ ! -f "$PATCHES_MPP" ]; then
+    PATCHES_TAG="$(fetch_release_asset "$ACTIVE_REPO" "$PATCH_CHANNEL" "\\.mpp$" "$PATCHES_MPP")"
+    printf '%s' "$PATCHES_TAG" > "$TAG_CACHE"
+  else
+    PATCHES_TAG="$(cat "$TAG_CACHE")"
+  fi
+
+  if [ -z "$LAST_PATCHES_SUMMARY" ]; then
+    LAST_PATCHES_SUMMARY="${ACTIVE_REPO}@${PATCHES_TAG}"
+  fi
+
+  echo "Supported versions from ${ACTIVE_REPO} (${PATCHES_TAG}):"
+  java -jar "$CLI_JAR" list-versions -p "$PATCHES_MPP" || true
 
   SRC_APK="$INPUT_DIR/$INPUT_FILE"
   if [ "$SPLIT_MERGE_ENABLED" = "true" ]; then
@@ -203,7 +266,7 @@ jq -c '.apps[] | select(.enabled == true)' "$CONFIG_FILE" | while IFS= read -r a
   fi
 
   if [ ! -f "$SRC_APK" ]; then
-    echo "Skipping $NAME: $INPUT_DIR/$INPUT_FILE not found."
+    echo "Skipping $NAME: $INPUT_DIR/$INPUT_FILE (or .apkm/.xapk/.apks) not found."
     continue
   fi
 
@@ -235,9 +298,11 @@ jq -c '.apps[] | select(.enabled == true)' "$CONFIG_FILE" | while IFS= read -r a
   fi
 
   CMD+=("$SRC_APK")
-  echo "Patching $NAME -> $OUT_APK"
+  echo "Patching $NAME with $ACTIVE_REPO ($PATCHES_TAG) -> $OUT_APK"
   "${CMD[@]}"
-done
+done < <(jq -c --arg target "${APP_TARGET_OVERRIDE:-}" "$APP_SELECTOR" "$CONFIG_FILE")
+
+echo "patches_tag=${LAST_PATCHES_SUMMARY:-unknown}" >> "${GITHUB_OUTPUT:-/dev/null}"
 
 if [ -z "$(find "$OUT_DIR" -maxdepth 1 -name '*.apk' -print -quit)" ]; then
   echo "No APKs were produced. Check that source APK or bundle files exist in $INPUT_DIR." >&2
