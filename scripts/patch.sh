@@ -143,8 +143,12 @@ merge_split_bundle() {
   unzip -q -o "$bundle_path" -d "$raw_dir"
 
   if [ "$SPLIT_MODE" = "all" ]; then
-    echo "Merging all splits from $(basename "$bundle_path")..."
-    java -jar "$APKEDITOR_JAR" m -i "$raw_dir" -o "$merged_out"
+    echo "Merging all APK splits from $(basename "$bundle_path")..."
+    while IFS= read -r -d '' apk_file; do
+      cp "$apk_file" "$filtered_dir/$(basename "$apk_file")"
+    done < <(find "$raw_dir" -type f -iname '*.apk' -print0)
+    ls -lh "$filtered_dir"
+    java -jar "$APKEDITOR_JAR" m -i "$filtered_dir" -o "$merged_out"
     return 0
   fi
 
@@ -240,33 +244,48 @@ while IFS= read -r app; do
   echo "Supported versions from ${ACTIVE_REPO} (${PATCHES_TAG}):"
   java -jar "$CLI_JAR" list-versions -p "$PATCHES_MPP" || true
 
+  PKG_NAME="$(printf '%s' "$app" | jq -r '.packageName')"
+  APP_ID="$(printf '%s' "$app" | jq -r '.id')"
+
   SRC_APK="$INPUT_DIR/$INPUT_FILE"
-  if [ "$SPLIT_MERGE_ENABLED" = "true" ]; then
-    if [ -f "$SRC_APK" ]; then
-      case "$SRC_APK" in
-        *.apkm|*.xapk|*.apks|*.APKM|*.XAPK|*.APKS)
-          MERGED_APK="$WORK_DIR/${SLUG}-merged.apk"
-          echo "Found split bundle $SRC_APK; merging before patching..."
-          merge_split_bundle "$SRC_APK" "$SLUG" "$MERGED_APK"
-          SRC_APK="$MERGED_APK"
-          ;;
-      esac
-    else
-      BASE_NAME="${INPUT_FILE%.*}"
-      for ext in apkm xapk apks; do
-        CANDIDATE="$INPUT_DIR/${BASE_NAME}.${ext}"
-        if [ -f "$CANDIDATE" ]; then
-          SRC_APK="$WORK_DIR/${SLUG}-merged.apk"
-          echo "Found split bundle $CANDIDATE; merging before patching..."
-          merge_split_bundle "$CANDIDATE" "$SLUG" "$SRC_APK"
-          break
-        fi
-      done
+  if [ ! -f "$SRC_APK" ]; then
+    BASE_NAME="${INPUT_FILE%.*}"
+    for ext in apk apkm xapk apks; do
+      CANDIDATE="$INPUT_DIR/${BASE_NAME}.${ext}"
+      if [ -f "$CANDIDATE" ]; then
+        SRC_APK="$CANDIDATE"
+        break
+      fi
+    done
+  fi
+  if [ ! -f "$SRC_APK" ]; then
+    # Also match original downloaded filenames like com.duolingo_6.x.apkm or Duolingo-6.x.apk
+    MATCHED_FILE="$(find "$INPUT_DIR" -maxdepth 1 -type f \( -iname "*${APP_ID}*.apk" -o -iname "*${APP_ID}*.apkm" -o -iname "*${APP_ID}*.xapk" -o -iname "*${APP_ID}*.apks" -o -iname "*${PKG_NAME}*.apk" -o -iname "*${PKG_NAME}*.apkm" -o -iname "*${PKG_NAME}*.xapk" -o -iname "*${PKG_NAME}*.apks" \) | head -n 1 || true)"
+    if [ -n "$MATCHED_FILE" ]; then
+      SRC_APK="$MATCHED_FILE"
+      echo "Auto-matched source file for $NAME -> $SRC_APK"
+    elif [ -n "${APP_TARGET_OVERRIDE:-}" ] && [ "${APP_TARGET_OVERRIDE}" != "all_enabled" ]; then
+      SOLE_COUNT="$(find "$INPUT_DIR" -maxdepth 1 -type f \( -iname '*.apk' -o -iname '*.apkm' -o -iname '*.xapk' -o -iname '*.apks' \) | wc -l | tr -d ' ')"
+      if [ "$SOLE_COUNT" = "1" ]; then
+        SRC_APK="$(find "$INPUT_DIR" -maxdepth 1 -type f \( -iname '*.apk' -o -iname '*.apkm' -o -iname '*.xapk' -o -iname '*.apks' \) | head -n 1)"
+        echo "Using sole uploaded file for $NAME -> $SRC_APK"
+      fi
     fi
   fi
 
+  if [ "$SPLIT_MERGE_ENABLED" = "true" ] && [ -f "$SRC_APK" ]; then
+    case "$SRC_APK" in
+      *.apkm|*.xapk|*.apks|*.APKM|*.XAPK|*.APKS)
+        MERGED_APK="$WORK_DIR/${SLUG}-merged.apk"
+        echo "Found split bundle $SRC_APK; merging before patching..."
+        merge_split_bundle "$SRC_APK" "$SLUG" "$MERGED_APK"
+        SRC_APK="$MERGED_APK"
+        ;;
+    esac
+  fi
+
   if [ ! -f "$SRC_APK" ]; then
-    echo "Skipping $NAME: $INPUT_DIR/$INPUT_FILE (or .apkm/.xapk/.apks) not found."
+    echo "Skipping $NAME: no matching file found in $INPUT_DIR."
     continue
   fi
 
@@ -293,8 +312,7 @@ while IFS= read -r app; do
   if [ -n "${KEYSTORE_PATH:-}" ] && [ -f "$KEYSTORE_PATH" ]; then
     CMD+=(--keystore "$KEYSTORE_PATH" --keystore-password "$KEYSTORE_PASSWORD" --keystore-entry-alias "$KEY_ALIAS" --keystore-entry-password "$KEY_PASSWORD")
   else
-    echo "Error: KEYSTORE_PATH is not configured." >&2
-    exit 1
+    echo "No custom keystore configured; Morphe will sign with an auto-generated temporary key."
   fi
 
   CMD+=("$SRC_APK")

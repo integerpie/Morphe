@@ -128,26 +128,79 @@ jobs:
           fi
           ls -lh input
 
-      - name: Decode signing keystore
+      - name: Check signing secret availability
+        id: secret_check
         if: steps.check.outputs.should_build == 'true'
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$SIGNING_KEY_BASE64" ]; then
-            echo "::error::Missing SIGNING_KEY_BASE64 secret. Add it in Settings -> Secrets and variables -> Actions."
-            exit 1
+          if [ -n "$SIGNING_KEY_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+            printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+            echo "Using signing key from GitHub Secrets."
+          else
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets found; using persistent cached keystore."
           fi
-          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
-          echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Restore fixed cached signing key
+        id: keystore_cache
+        if: steps.secret_check.outputs.has_secrets != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/morphe-fixed-keystore
+          key: morphe-fixed-keystore-v1
+
+      - name: Initialize fixed signing key if missing
+        if: steps.check.outputs.should_build == 'true' && steps.secret_check.outputs.has_secrets == 'false'
+        run: |
+          KS_DIR="/tmp/morphe-fixed-keystore"
+          KS_FILE="$KS_DIR/release.keystore"
+          PASS_FILE="$KS_DIR/pass.txt"
+          mkdir -p "$KS_DIR"
+          if [ ! -f "$KS_FILE" ] || [ ! -f "$PASS_FILE" ]; then
+            echo "Generating a fixed signing key once and caching it for future runs..."
+            GEN_PASS="$(openssl rand -hex 24)"
+            echo "::add-mask::$GEN_PASS"
+            printf '%s' "$GEN_PASS" > "$PASS_FILE"
+            chmod 600 "$PASS_FILE"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_FILE" \
+              -alias morphe \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$GEN_PASS" -keypass "$GEN_PASS" \
+              -dname "CN=Morphe,O=Personal,C=US"
+          else
+            echo "Restored existing fixed signing key from cache."
+          fi
+          KS_PASS="$(cat "$PASS_FILE")"
+          echo "::add-mask::$KS_PASS"
+          {
+            echo "KEYSTORE_PATH=$KS_FILE"
+            echo "KEYSTORE_PASSWORD=$KS_PASS"
+            echo "KEY_ALIAS=morphe"
+            echo "KEY_PASSWORD=$KS_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Save fixed signing key to cache
+        if: steps.check.outputs.should_build == 'true' && steps.secret_check.outputs.has_secrets == 'false' && steps.keystore_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/morphe-fixed-keystore
+          key: morphe-fixed-keystore-v1
 
       - name: Run Morphe patch script
         id: build
         if: steps.check.outputs.should_build == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || env.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || env.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || env.KEY_PASSWORD }}
           SPLIT_MODE_OVERRIDE: ${{ inputs.split_mode }}
           APP_TARGET_OVERRIDE: ${{ inputs.app_target }}
           PATCHES_REPO_OVERRIDE: ${{ inputs.patches_repo }}
@@ -155,9 +208,9 @@ jobs:
           chmod +x scripts/patch.sh
           ./scripts/patch.sh
 
-      - name: Remove temporary keystore
+      - name: Remove temporary keystore files
         if: always()
-        run: rm -f "${RUNNER_TEMP}/release.keystore"
+        run: rm -rf "${RUNNER_TEMP}/release.keystore" /tmp/morphe-fixed-keystore
 
       - name: Publish GitHub Release
         if: steps.check.outputs.should_build == 'true'
