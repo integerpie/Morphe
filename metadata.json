@@ -1,0 +1,6 @@
+{
+  "name": "MorpheFlow",
+  "description": "Configure and export a ready-to-use GitHub Actions repository that automatically patches Android apps with Morphe CLI and publishes signed releases.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
