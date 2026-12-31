@@ -1,0 +1,51 @@
+{
+  "cliRepo": "MorpheApp/morphe-desktop",
+  "patchesRepo": "MorpheApp/morphe-patches",
+  "patchChannel": "stable",
+  "splitMerge": {
+    "enabled": true,
+    "apkEditorRepo": "REAndroid/APKEditor",
+    "mode": "all",
+    "abis": [],
+    "dpis": [],
+    "langs": []
+  },
+  "apps": [
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "packageName": "com.google.android.youtube",
+      "outputSlug": "youtube-morphe",
+      "enabled": true,
+      "inputFileName": "youtube.apk",
+      "version": "auto",
+      "optionsFile": null,
+      "enablePatches": [],
+      "disablePatches": []
+    },
+    {
+      "id": "youtube-music",
+      "name": "YouTube Music",
+      "packageName": "com.google.android.apps.youtube.music",
+      "outputSlug": "youtube-music-morphe",
+      "enabled": true,
+      "inputFileName": "youtube-music.apk",
+      "version": "auto",
+      "optionsFile": null,
+      "enablePatches": [],
+      "disablePatches": []
+    },
+    {
+      "id": "reddit",
+      "name": "Reddit",
+      "packageName": "com.reddit.frontpage",
+      "outputSlug": "reddit-morphe",
+      "enabled": false,
+      "inputFileName": "reddit.apk",
+      "version": "auto",
+      "optionsFile": null,
+      "enablePatches": [],
+      "disablePatches": []
+    }
+  ]
+}

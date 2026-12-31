@@ -1,0 +1,123 @@
+name: Morphe Auto Patch
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Rebuild even if the patch release tag already exists"
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 4 * * *'
+  push:
+    paths:
+      - "config/**"
+      - "scripts/patch.sh"
+      - ".github/workflows/patch.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: morphe-auto-patch
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Check latest Morphe patches release
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECK_ONLY: "true"
+        run: |
+          chmod +x scripts/patch.sh
+          ./scripts/patch.sh
+          TAG="$(grep '^release_tag=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)"
+          if [ -z "$TAG" ]; then
+            TAG="patches-$(jq -r '.patchChannel' config/apps.json)"
+          fi
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping rebuild."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download source APKs and bundles from private release
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p input
+          gh release download apks-source --dir input --pattern "*.apk" --pattern "*.apkm" --pattern "*.xapk" --pattern "*.apks" --clobber
+          ls -lh input
+
+      - name: Decode signing keystore
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+        run: |
+          if [ -z "$SIGNING_KEY_BASE64" ]; then
+            echo "Error: SIGNING_KEY_BASE64 secret is missing." >&2
+            exit 1
+          fi
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+          echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Run Morphe patch script
+        id: build
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x scripts/patch.sh
+          ./scripts/patch.sh
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.should_build == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.check.outputs.release_tag }}
+          name: Morphe Patched Build (${{ steps.check.outputs.release_tag }})
+          body: |
+            Automated build using `${{ steps.build.outputs.cli_tag }}` and `${{ steps.build.outputs.patches_tag }}`.
+            Verify checksums with `sha256sum -c SHA256SUMS.txt`.
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prune old releases
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: "5"
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            | jq -r '[.[] | select(.tagName != "apks-source")] | sort_by(.createdAt) | reverse | .[(env.KEEP | tonumber):] | .[].tagName' \
+            | while IFS= read -r old_tag; do
+                [ -n "$old_tag" ] && gh release delete "$old_tag" --yes --cleanup-tag
+              done

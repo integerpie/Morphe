@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+input/*.apk
+input/*.apkm
+input/*.xapk
+input/*.apks
+work/
+*.keystore
+*.jks

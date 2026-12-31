@@ -1,0 +1,11 @@
+{
+  "_comment": "Generate real per-app options using: java -jar morphe-desktop-all.jar options-create -p patches.mpp -o config/options/youtube.json -f com.google.android.youtube",
+  "packageName": "com.google.android.youtube",
+  "patches": [
+    {
+      "name": "Example patch name",
+      "enabled": true,
+      "options": {}
+    }
+  ]
+}
