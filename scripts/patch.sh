@@ -318,6 +318,30 @@ while IFS= read -r app; do
   CMD+=("$SRC_APK")
   echo "Patching $NAME with $ACTIVE_REPO ($PATCHES_TAG) -> $OUT_APK"
   "${CMD[@]}"
+
+  BUILD_TOOLS_DIR="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+    if [ -n "${KEYSTORE_PATH:-}" ] && [ -f "$KEYSTORE_PATH" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+      ALIGNED_APK="$WORK_DIR/${SLUG}-aligned.apk"
+      echo "Aligning and re-signing with apksigner (v1 + v2 + v3)..."
+      "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$OUT_APK" "$ALIGNED_APK"
+      "$BUILD_TOOLS_DIR/apksigner" sign \
+        --ks "$KEYSTORE_PATH" \
+        --ks-pass env:KEYSTORE_PASSWORD \
+        --ks-key-alias "$KEY_ALIAS" \
+        --key-pass env:KEY_PASSWORD \
+        --v1-signing-enabled true \
+        --v2-signing-enabled true \
+        --v3-signing-enabled true \
+        --out "$OUT_APK" \
+        "$ALIGNED_APK"
+      rm -f "$ALIGNED_APK" "${OUT_APK}.idsig"
+    fi
+    echo "Verifying final APK signature..."
+    "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$OUT_APK"
+  else
+    echo "Warning: Android build-tools apksigner not found; skipping v1/v2/v3 verification."
+  fi
 done < <(jq -c --arg target "${APP_TARGET_OVERRIDE:-}" "$APP_SELECTOR" "$CONFIG_FILE")
 
 echo "patches_tag=${LAST_PATCHES_SUMMARY:-unknown}" >> "${GITHUB_OUTPUT:-/dev/null}"
